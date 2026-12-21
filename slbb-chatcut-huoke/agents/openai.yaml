@@ -1,4 +1,4 @@
 interface:
   display_name: "获客口播剪辑"
-  short_description: "调用 ChatCut 精剪多行业获客口播，按当前客户资料校对字幕，不限时长"
-  default_prompt: "使用 $slbb-chatcut-huoke，先提取完整口播文案再精剪，删多余口头语并保留自然气口，默认 1.15 倍速，按当前行业词表逐句校对字幕，顶部标题写清主题且形式和时长按内容判断，预览确认后按当次目标位置只交付最终成片。"
+  short_description: "调用 ChatCut 先读文案再精剪获客口播，配字幕/小窗/轻配乐，两轮预览确认后干净导出"
+  default_prompt: "使用 $slbb-chatcut-huoke，先读完整口播文案再精剪，清口癖保自然气口与 CTA，默认 1.15 倍速，逐句校对字幕，先看开头约 30 秒再看全片预览，确认后干净导出单文件成片。"

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read-only Desktop preflight. Static success is NOT an MCP health check."""
+"""Read-only Desktop preflight (troubleshooter). Static success is NOT an MCP health check."""
 import argparse
 import json
 import os
@@ -8,6 +8,11 @@ import plistlib
 import shutil
 import subprocess
 import sys
+
+try:
+    import tomllib
+except ImportError:  # pragma: no cover
+    tomllib = None
 
 
 def app_paths(home, platform):
@@ -31,6 +36,15 @@ def running(platform):
         return False
 
 
+def _executable_valid(command, platform):
+    if not isinstance(command, str) or not command.strip():
+        return False
+    path = Path(command).expanduser()
+    resolved = str(path) if path.is_file() else shutil.which(command)
+    return bool(resolved and Path(resolved).is_file()
+                and (platform.startswith("win") or os.access(resolved, os.X_OK)))
+
+
 def inspect(home, platform):
     report = {"check_type": "static_only", "session_connection_verified": False,
               "static_checks_passed": False, "missing": [], "warnings": [], "local_servers": []}
@@ -52,38 +66,58 @@ def inspect(home, platform):
     report["app_running"] = running(platform)
     if not report["app_running"]:
         report["missing"].append("desktop_process")
-    config = home / ".workbuddy/mcp.json"
-    report["workbuddy_config_present"] = config.is_file()
-    servers = {}
+
     bad_config = False
-    if config.is_file():
+    # 1. Check Codex config.toml
+    codex_cfg = home / ".codex/config.toml"
+    report["codex_config_present"] = codex_cfg.is_file()
+    if codex_cfg.is_file() and tomllib is not None:
         try:
-            data = json.loads(config.read_text(encoding="utf-8"))
-            servers = data.get("mcpServers", {})
-            if not isinstance(servers, dict):
+            cdata = tomllib.loads(codex_cfg.read_text(encoding="utf-8"))
+            cservers = cdata.get("mcp_servers", {})
+            if isinstance(cservers, dict):
+                for name, entry in cservers.items():
+                    if "chatcut" not in name.lower() or not isinstance(entry, dict):
+                        continue
+                    if entry.get("enabled") is False:
+                        continue
+                    cmd = entry.get("command")
+                    if isinstance(cmd, str):
+                        report["local_servers"].append(
+                            {"host": "codex", "name": name, "command_executable": _executable_valid(cmd, platform)}
+                        )
+        except (OSError, ValueError):
+            bad_config = True
+            report["warnings"].append("codex_config_unreadable_or_invalid_no_rewrite")
+
+    # 2. Check WorkBuddy mcp.json
+    wb_cfg = home / ".workbuddy/mcp.json"
+    report["workbuddy_config_present"] = wb_cfg.is_file()
+    if wb_cfg.is_file():
+        try:
+            wdata = json.loads(wb_cfg.read_text(encoding="utf-8"))
+            wservers = wdata.get("mcpServers", {})
+            if not isinstance(wservers, dict):
                 raise ValueError("invalid servers")
+            for name, entry in wservers.items():
+                if "chatcut" not in name.lower() or not isinstance(entry, dict):
+                    continue
+                if entry.get("disabled"):
+                    continue
+                cmd = entry.get("command")
+                if isinstance(cmd, str):
+                    report["local_servers"].append(
+                        {"host": "workbuddy", "name": name, "command_executable": _executable_valid(cmd, platform)}
+                    )
         except (OSError, ValueError, AttributeError):
             bad_config = True
-            servers = {}
-            report["warnings"].append("config_unreadable_or_invalid_no_rewrite")
-    for name, entry in servers.items():
-        if "chatcut" not in name.lower() or not isinstance(entry, dict):
-            continue
-        if entry.get("disabled"):
-            continue
-        command = entry.get("command")
-        if not isinstance(command, str):
-            continue  # HTTP entries do not prove a Desktop connection.
-        path = Path(command).expanduser()
-        resolved = str(path) if path.is_file() else shutil.which(command)
-        valid = bool(resolved and Path(resolved).is_file()
-                     and (platform.startswith("win") or os.access(resolved, os.X_OK)))
-        report["local_servers"].append({"name": name, "command_executable": valid})
+            report["warnings"].append("workbuddy_config_unreadable_or_invalid_no_rewrite")
+
     wrapper = (home / "Library/Application Support/ChatCut/chatcut-mcp" if platform == "darwin"
                else Path(os.environ.get("APPDATA", str(home))) / "ChatCut/chatcut-mcp.exe")
     report["official_wrapper_present"] = wrapper.is_file()
     if not any(x["command_executable"] for x in report["local_servers"]):
-        report["warnings"].append("no_valid_workbuddy_local_entry_use_current_session_tools_or_allowed_official_wrapper")
+        report["warnings"].append("no_valid_host_local_entry_use_current_session_tools_or_allowed_official_wrapper")
     report["ffprobe_available"] = bool(shutil.which("ffprobe"))
     report["ffmpeg_available"] = bool(shutil.which("ffmpeg"))
     if not report["ffprobe_available"] or not report["ffmpeg_available"]:
